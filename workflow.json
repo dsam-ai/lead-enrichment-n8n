@@ -1,0 +1,149 @@
+{
+  "name": "Lead Enrichment Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-enrichment",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "bb000001-0000-0000-0000-000000000001",
+      "name": "Webhook: Receive Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "lead-enrichment-webhook-id"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\n\nconst name = body.name || '';\nconst company = body.company || '';\nconst email = body.email || '';\nconst title = body.title || '';\n\nif (!name || !company || !email) {\n  throw new Error('Missing required fields: name, company, email');\n}\n\nreturn [{ json: { name, company, email, title, receivedAt: new Date().toISOString() } }];"
+      },
+      "id": "bb000002-0000-0000-0000-000000000002",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.3-70b-versatile\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a B2B sales intelligence analyst. Given a lead's name, company, and email, enrich the lead profile with your knowledge. Return a JSON object with these exact keys: company_size (e.g. '1-10', '11-50', '51-200', '201-1000', '1000+'), industry (string), company_description (1-2 sentences), decision_maker_likelihood (score 0-10 with explanation), pain_points (array of 3 likely business challenges), outreach_tips (array of 3 personalized outreach recommendations), best_contact_time (e.g. 'Tuesday-Thursday 10am-2pm'), budget_range_estimate (e.g. '$500-$2000/mo'), enrichment_confidence (0-1). Return ONLY valid JSON.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Lead Info:\\n- Name: {{ $json.name }}\\n- Title: {{ $json.title || 'Unknown' }}\\n- Company: {{ $json.company }}\\n- Email: {{ $json.email }}\"\n    }\n  ],\n  \"temperature\": 0.2,\n  \"max_tokens\": 1024,\n  \"response_format\": { \"type\": \"json_object\" }\n}",
+        "options": {}
+      },
+      "id": "bb000003-0000-0000-0000-000000000003",
+      "name": "Groq AI Enrich Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [720, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "groq-api-cred",
+          "name": "Groq API Key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const enrichment = JSON.parse($input.first().json.choices[0].message.content);\nconst lead = $('Validate Input').first().json;\n\nconst score = Math.round(\n  (enrichment.decision_maker_likelihood / 10) * 50 +\n  (enrichment.enrichment_confidence * 30) +\n  (['1000+', '201-1000'].includes(enrichment.company_size) ? 20 : 10)\n);\n\nreturn [{\n  json: {\n    ...lead,\n    ...enrichment,\n    lead_score: score,\n    enriched_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "bb000004-0000-0000-0000-000000000004",
+      "name": "Merge & Score Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": { "value": "YOUR_GOOGLE_SHEET_ID", "mode": "id" },
+        "sheetName": { "value": "Leads", "mode": "name" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Name": "={{ $json.name }}",
+            "Company": "={{ $json.company }}",
+            "Email": "={{ $json.email }}",
+            "Title": "={{ $json.title }}",
+            "Industry": "={{ $json.industry }}",
+            "Company Size": "={{ $json.company_size }}",
+            "Company Description": "={{ $json.company_description }}",
+            "Lead Score": "={{ $json.lead_score }}",
+            "Decision Maker Likelihood": "={{ $json.decision_maker_likelihood }}",
+            "Pain Points": "={{ $json.pain_points.join('; ') }}",
+            "Outreach Tips": "={{ $json.outreach_tips.join('; ') }}",
+            "Budget Estimate": "={{ $json.budget_range_estimate }}",
+            "Best Contact Time": "={{ $json.best_contact_time }}",
+            "Enriched At": "={{ $json.enriched_at }}",
+            "Confidence": "={{ $json.enrichment_confidence }}"
+          },
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "bb000005-0000-0000-0000-000000000005",
+      "name": "Google Sheets Append",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [1200, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "gsheets-oauth-cred",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"success\": true,\n  \"lead\": {\n    \"name\": \"{{ $('Merge & Score Lead').first().json.name }}\",\n    \"company\": \"{{ $('Merge & Score Lead').first().json.company }}\",\n    \"email\": \"{{ $('Merge & Score Lead').first().json.email }}\",\n    \"lead_score\": {{ $('Merge & Score Lead').first().json.lead_score }},\n    \"industry\": \"{{ $('Merge & Score Lead').first().json.industry }}\",\n    \"company_size\": \"{{ $('Merge & Score Lead').first().json.company_size }}\",\n    \"decision_maker_likelihood\": {{ $('Merge & Score Lead').first().json.decision_maker_likelihood }},\n    \"budget_range_estimate\": \"{{ $('Merge & Score Lead').first().json.budget_range_estimate }}\",\n    \"enrichment_confidence\": {{ $('Merge & Score Lead').first().json.enrichment_confidence }},\n    \"enriched_at\": \"{{ $('Merge & Score Lead').first().json.enriched_at }}\"\n  }\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "bb000006-0000-0000-0000-000000000006",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1440, 300]
+    }
+  ],
+  "connections": {
+    "Webhook: Receive Lead": {
+      "main": [[{ "node": "Validate Input", "type": "main", "index": 0 }]]
+    },
+    "Validate Input": {
+      "main": [[{ "node": "Groq AI Enrich Lead", "type": "main", "index": 0 }]]
+    },
+    "Groq AI Enrich Lead": {
+      "main": [[{ "node": "Merge & Score Lead", "type": "main", "index": 0 }]]
+    },
+    "Merge & Score Lead": {
+      "main": [[{ "node": "Google Sheets Append", "type": "main", "index": 0 }]]
+    },
+    "Google Sheets Append": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "createdAt": "2026-06-30T00:00:00.000Z",
+      "updatedAt": "2026-06-30T00:00:00.000Z",
+      "id": "tag-lead-enrich",
+      "name": "lead-enrichment"
+    }
+  ],
+  "triggerCount": 0,
+  "updatedAt": "2026-06-30T00:00:00.000Z",
+  "versionId": "v1.0.0"
+}
